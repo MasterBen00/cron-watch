@@ -1,6 +1,16 @@
 // Same channel model as `status`: pluggable channels, Telegram + generic (Discord-compatible) webhook,
 // configured via secrets, plus an optional per-check webhook URL.
 import { formatDuration } from '../../shared/format'
+import { isPublicHost } from './validate'
+
+function isSafeWebhookUrl(url: string): boolean {
+  try {
+    const u = new URL(url)
+    return (u.protocol === 'https:' || u.protocol === 'http:') && !u.username && !u.password && isPublicHost(u.hostname)
+  } catch {
+    return false
+  }
+}
 
 /** One state change worth telling a human about. */
 export interface AlertEvent {
@@ -118,7 +128,8 @@ export function channelsFor(env: AlertEnv, checkWebhook?: string | null): AlertC
   const out: AlertChannel[] = []
   if (env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID) out.push(telegramChannel(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_CHAT_ID))
   if (env.ALERT_WEBHOOK_URL) out.push(webhookChannel(env.ALERT_WEBHOOK_URL))
-  if (checkWebhook) out.push(webhookChannel(checkWebhook, 'check-webhook'))
+  // Re-checked at send time so rows saved before the SSRF guard existed can't reach internal hosts.
+  if (checkWebhook && isSafeWebhookUrl(checkWebhook)) out.push(webhookChannel(checkWebhook, 'check-webhook'))
   return out
 }
 

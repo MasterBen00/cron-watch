@@ -79,4 +79,32 @@ describe('validateCheck', () => {
     expect(validateCheck({ name: 'x', schedule: { kind: 'period', periodSeconds: 60 }, graceSeconds: 5 })).toHaveProperty('error')
     expect(validateCheck({ name: 'x', schedule: { kind: 'period', periodSeconds: 60 }, webhookUrl: 'ftp://x' })).toHaveProperty('error')
   })
+  it('blocks webhook URLs that point at internal or private addresses (SSRF)', () => {
+    const hook = (webhookUrl: string) => validateCheck({ name: 'x', schedule: { kind: 'period', periodSeconds: 60 }, webhookUrl })
+    for (const bad of [
+      'http://localhost:8080/x',
+      'http://127.0.0.1/x',
+      'http://2130706433/x', // 127.0.0.1 in decimal
+      'http://0x7f.1/x',
+      'http://10.1.2.3/x',
+      'http://172.20.0.1/x',
+      'http://192.168.1.10/x',
+      'http://169.254.169.254/latest/meta-data',
+      'http://100.64.0.1/x',
+      'http://0.0.0.0/x',
+      'http://[::1]/x',
+      'http://[::ffff:127.0.0.1]/x',
+      'http://[fd00::1]/x',
+      'http://[fe80::1]/x',
+      'http://metadata/x',
+      'http://db.internal/x',
+      'http://printer.local/x',
+      'https://user:pass@hooks.example.com/x',
+    ]) {
+      expect(hook(bad), bad).toHaveProperty('error')
+    }
+    for (const good of ['https://discord.com/api/webhooks/1/abc', 'https://8.8.8.8/hook', 'https://[2606:4700::1111]/x']) {
+      expect(hook(good), good).toHaveProperty('value')
+    }
+  })
 })
