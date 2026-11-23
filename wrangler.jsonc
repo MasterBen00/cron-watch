@@ -26,12 +26,12 @@
   "triggers": { "crons": ["* * * * *"] },
 
   // Checks and their ping history.
-  // Run `npx wrangler d1 create cron-watch-db` and paste the id here (placeholder below).
+  // Created with `npx wrangler d1 create cron-watch-db`; schema applied with `npm run db:migrate:remote`.
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "cron-watch-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "393053d3-3aa7-4dd0-830b-4d9ccd396bc9",
       "migrations_dir": "migrations"
     }
   ],
