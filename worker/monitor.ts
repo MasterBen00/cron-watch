@@ -19,9 +19,11 @@ const cooldownMs = (env: Env) => Math.max(0, Number(env.ALERT_COOLDOWN_MINUTES) 
 const checkLink = (env: Env, id: number) => (env.PUBLIC_URL ? `${env.PUBLIC_URL.replace(/\/$/, '')}/checks/${id}` : undefined)
 
 /**
- * Sends a down/recovery alert if the state machine says so. Returns the alert bookkeeping to
- * store; it only changes if at least one channel accepted the message (so a failed send is
- * retried by the next cron tick).
+ * Sends a down/recovery alert if the state machine says so. Returns true if one was sent.
+ *
+ * The alert is *claimed* first with a conditional UPDATE on the alert bookkeeping and ping state
+ * as this caller read them, so two overlapping cron sweeps, or a sweep racing a ping, can't both
+ * send the same alert. If every channel fails, the claim is rolled back so the next tick retries.
  */
 async function maybeAlert(
   env: Env,
@@ -29,12 +31,19 @@ async function maybeAlert(
   next: CheckStatus,
   now: number,
   detail: { reason?: string | null; log?: string | null },
-): Promise<{ at: number | null; state: CheckRow['last_alert_state'] }> {
-  const keep = { at: row.last_alert_at, state: row.last_alert_state }
+): Promise<boolean> {
   const action = decideAlert({ next, lastAlertState: row.last_alert_state, lastAlertAt: row.last_alert_at, now, cooldownMs: cooldownMs(env) })
-  if (!action) return keep
+  if (!action) return false
   const channels = channelsFor(env, row.webhook_url)
-  if (!channels.length) return keep
+  if (!channels.length) return false
+  const state = action === 'down' ? 'down' : 'up'
+  const claim = await env.DB.prepare(
+    `UPDATE checks SET last_alert_at = ?, last_alert_state = ?
+     WHERE id = ? AND last_alert_at IS ? AND last_alert_state IS ? AND last_ping_at IS ? AND started_at IS ? AND paused = 0`,
+  )
+    .bind(now, state, row.id, row.last_alert_at, row.last_alert_state, row.last_ping_at, row.started_at)
+    .run()
+  if (claim.meta.changes !== 1) return false // someone else alerted, or the check changed under us
   const results = await dispatch(channels, {
     kind: action,
     checkName: row.name,
@@ -46,7 +55,11 @@ async function maybeAlert(
     durationMs: action === 'recovery' && row.last_change_at ? now - row.last_change_at : null,
     link: checkLink(env, row.id),
   })
-  return results.some((r) => !r.error) ? { at: now, state: action === 'down' ? 'down' : 'up' } : keep
+  if (results.some((r) => !r.error)) return true
+  await env.DB.prepare('UPDATE checks SET last_alert_at = ?, last_alert_state = ? WHERE id = ? AND last_alert_at IS ? AND last_alert_state IS ?')
+    .bind(row.last_alert_at, row.last_alert_state, row.id, now, state)
+    .run()
+  return false
 }
 
 /** Records one ping: history row, new check state, and any down/recovery alert. */
@@ -56,11 +69,10 @@ export async function recordPing(env: Env, row: CheckRow, p: PingMeta, now: numb
   const out = applyPing(before, p.signal, now)
   const next = evaluate(out.state, now)
 
-  let alert = { at: row.last_alert_at, state: row.last_alert_state }
   if (!row.paused && p.signal !== 'start') {
     const reason =
       p.signal === 'fail' ? (p.exitCode != null ? `Job exited with code ${p.exitCode}` : 'Job reported a failure') : null
-    alert = await maybeAlert(env, row, next, now, { reason, log: p.signal === 'fail' ? p.body : null })
+    await maybeAlert(env, row, next, now, { reason, log: p.signal === 'fail' ? p.body : null })
   }
 
   const statements: D1PreparedStatement[] = [
@@ -74,15 +86,14 @@ export async function recordPing(env: Env, row: CheckRow, p: PingMeta, now: numb
       .prepare(
         `UPDATE checks SET status = ?, last_ping_at = ?, last_ping_kind = ?, started_at = ?,
            last_duration_ms = COALESCE(?, last_duration_ms), next_due_at = ?,
-           last_change_at = CASE WHEN status != ? THEN ? ELSE last_change_at END,
-           last_alert_at = ?, last_alert_state = ?
+           last_change_at = CASE WHEN status != ? THEN ? ELSE last_change_at END
          WHERE id = ?`,
       )
       .bind(
         next, out.state.lastPingAt, out.state.lastPingKind, out.state.startedAt,
         out.durationMs, out.state.nextDueAt,
         next, now,
-        alert.at, alert.state, row.id,
+        row.id,
       ),
   ]
   await db.batch(statements)
@@ -115,26 +126,30 @@ export async function sweep(env: Env, now: number): Promise<{ changed: number; a
       const owesAlert = next === 'down' && row.last_alert_state !== 'down'
       if (next === row.status && !owesAlert) return
 
+      // Every write below only applies if the check is still exactly as this sweep read it: a ping
+      // (or another sweep) that landed meanwhile must not be overwritten with a stale status.
+      const unchanged = 'id = ? AND status = ? AND last_ping_at IS ? AND started_at IS ? AND paused = 0'
+      const unchangedArgs = [row.id, row.status, row.last_ping_at, row.started_at]
+
       let reason: string | null = null
       if (next === 'down' && row.status !== 'down') {
         // Missed (or run overran): leave a marker in the history so the strip shows it.
         reason = missedReason(row, now)
         statements.push(
-          db.prepare("INSERT INTO pings (check_id, ts, kind, body) VALUES (?, ?, 'missed', ?)").bind(row.id, now, reason),
+          db
+            .prepare(`INSERT INTO pings (check_id, ts, kind, body) SELECT ?, ?, 'missed', ? WHERE EXISTS (SELECT 1 FROM checks WHERE ${unchanged})`)
+            .bind(row.id, now, reason, ...unchangedArgs),
         )
       } else if (next === 'down') {
         reason = row.last_ping_kind === 'fail' ? 'Job reported a failure' : missedReason(row, now)
       }
-      const alert = await maybeAlert(env, row, next, now, { reason })
-      if (alert.at !== row.last_alert_at) alerted++
-      if (next !== row.status) changed++
+      if (await maybeAlert(env, row, next, now, { reason })) alerted++
+      if (next === row.status) return
+      changed++
       statements.push(
         db
-          .prepare(
-            `UPDATE checks SET status = ?, last_change_at = CASE WHEN status != ? THEN ? ELSE last_change_at END,
-               last_alert_at = ?, last_alert_state = ? WHERE id = ?`,
-          )
-          .bind(next, next, now, alert.at, alert.state, row.id),
+          .prepare(`UPDATE checks SET status = ?, last_change_at = ? WHERE ${unchanged}`)
+          .bind(next, now, ...unchangedArgs),
       )
     }),
   )
