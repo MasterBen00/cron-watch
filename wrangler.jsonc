@@ -51,12 +51,12 @@
     "ALERT_COOLDOWN_MINUTES": "15",
     // Public URL, used for links in alerts.
     "PUBLIC_URL": "https://cron.baniamin.com"
-  }
+  },
 
   // Secrets (never in this file): ADMIN_PASSWORD, SESSION_SECRET, and optionally
   // TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, ALERT_WEBHOOK_URL.
   // Locally they come from .dev.vars (see .dev.vars.example).
 
-  // Custom domain (uncomment after the first deploy, or add it in the dashboard):
-  // "routes": [{ "pattern": "cron.baniamin.com", "custom_domain": true }]
+  // Custom domain on baniamin.com (Cloudflare creates the DNS record on deploy).
+  "routes": [{ "pattern": "cron.baniamin.com", "custom_domain": true }]
 }
