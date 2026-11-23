@@ -1,0 +1,62 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cron-watch",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "observability": { "enabled": true },
+
+  // Lets a bare `npx wrangler deploy` (e.g. Cloudflare's Git builds) work from a clean
+  // checkout: wrangler runs this first, so the SPA in dist/client always exists.
+  "build": { "command": "npm run build:only" },
+
+  // The Vue SPA. /api/* and /ping/* run the Worker; every other path is a static
+  // asset, and unknown paths (e.g. /checks/3) fall back to index.html for the router.
+  "assets": {
+    "directory": "./dist/client",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/ping/*"]
+  },
+
+  // Lateness sweep. Unlike `status` (which runs every 5 min because each tick makes
+  // outbound HTTP probes and writes a row per monitor), this tick is one cheap SELECT
+  // and only writes when a check changes state. Every minute keeps alert latency at
+  // ~1 min for ~1,440 reads/day, far inside the D1 free tier. With "*/5 * * * *" a
+  // missed job could go unnoticed for up to 5 extra minutes beyond its grace period.
+  "triggers": { "crons": ["* * * * *"] },
+
+  // Checks and their ping history.
+  // Run `npx wrangler d1 create cron-watch-db` and paste the id here (placeholder below).
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "cron-watch-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // Brute-force protection for the admin login: 5 attempts / minute / IP, and a
+  // per-token cap on pings so a runaway loop can't burn through D1 writes.
+  // namespace_id is any integer that is unique within your account.
+  "ratelimits": [
+    { "name": "LOGIN_LIMITER", "namespace_id": "4203", "simple": { "limit": 5, "period": 60 } },
+    { "name": "PING_LIMITER", "namespace_id": "4204", "simple": { "limit": 30, "period": 60 } }
+  ],
+
+  "vars": {
+    // Default time zone for new cron-expression checks (IANA name).
+    "DEFAULT_TIMEZONE": "Asia/Dhaka",
+    // Minimum minutes between two "down" alerts for the same check.
+    "ALERT_COOLDOWN_MINUTES": "15",
+    // Public URL, used for links in alerts.
+    "PUBLIC_URL": "https://cron.baniamin.com"
+  }
+
+  // Secrets (never in this file): ADMIN_PASSWORD, SESSION_SECRET, and optionally
+  // TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, ALERT_WEBHOOK_URL.
+  // Locally they come from .dev.vars (see .dev.vars.example).
+
+  // Custom domain (uncomment after the first deploy, or add it in the dashboard):
+  // "routes": [{ "pattern": "cron.baniamin.com", "custom_domain": true }]
+}
