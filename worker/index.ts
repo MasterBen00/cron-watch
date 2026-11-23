@@ -2,14 +2,20 @@ import { Hono, type Context } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { nextExpected } from '../shared/schedule'
 import {
+  createSessionRow,
+  deleteAllSessions,
   deleteCheck,
+  deleteSession,
   getCheck,
   getCheckByPublicId,
   getCheckByToken,
   insertCheck,
   listChecks,
+  migrateLegacyTokens,
   recentPings,
+  revealToken,
   rotateToken,
+  sessionActive,
   setPaused,
   stateOf,
   toAdminCheck,
@@ -20,7 +26,8 @@ import {
 import { channelsFor, dispatch } from './lib/alerts'
 import { renderBadge } from './lib/badge'
 import { evaluate, parseSignal } from './lib/lateness'
-import { checkPassword, createSession, verifySession } from './lib/session'
+import { checkPassword, readSessionId, signSessionId } from './lib/session'
+import { tokenKeys, tokenSecret } from './lib/tokens'
 import { validateCheck } from './lib/validate'
 import { recordPing, sweep } from './monitor'
 
@@ -34,8 +41,14 @@ const MAX_BODY_BYTES = 10_000
 const TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/
 
 const adminConfigured = (env: Env) => !!(env.ADMIN_PASSWORD && env.SESSION_SECRET)
-const isAdmin = async (c: Context<AppEnv>) =>
-  adminConfigured(c.env) && verifySession(getCookie(c, SESSION_COOKIE), c.env.SESSION_SECRET, Date.now())
+/** Session id from a validly signed cookie (the DB row still decides whether it's live). */
+const cookieSessionId = (c: Context<AppEnv>) => readSessionId(getCookie(c, SESSION_COOKIE), c.env.SESSION_SECRET)
+const isAdmin = async (c: Context<AppEnv>) => {
+  if (!adminConfigured(c.env)) return false
+  const id = await cookieSessionId(c)
+  return !!id && (await sessionActive(c.env.DB, id, Date.now()))
+}
+const keysFor = (env: Env) => tokenKeys(tokenSecret(env))
 const defaultTz = (env: Env) => env.DEFAULT_TIMEZONE || 'Asia/Dhaka'
 
 app.onError((err, c) => {
@@ -78,11 +91,12 @@ async function handlePing(c: Context<AppEnv>) {
   const parsed = parseSignal(c.req.param('signal'))
   if (!parsed) return plain('invalid signal: use /start, /fail or an exit code 0-255', 400)
   if (!TOKEN_RE.test(token)) return plain('not found', 404)
+  if (!tokenSecret(c.env)) return plain('not configured', 503)
   if (c.env.PING_LIMITER) {
     const { success } = await c.env.PING_LIMITER.limit({ key: token })
     if (!success) return plain('rate limited', 429)
   }
-  const row = await getCheckByToken(c.env.DB, token)
+  const row = await getCheckByToken(c.env.DB, await keysFor(c.env), token)
   if (!row) return plain('not found', 404)
 
   const now = Date.now()
@@ -138,7 +152,8 @@ app.post('/api/admin/login', async (c) => {
   if (!(await checkPassword(password, c.env.ADMIN_PASSWORD, c.env.SESSION_SECRET))) {
     return c.json({ error: 'Wrong password' }, 401)
   }
-  setCookie(c, SESSION_COOKIE, await createSession(c.env.SESSION_SECRET, Date.now(), SESSION_TTL_MS), {
+  const sessionId = await createSessionRow(c.env.DB, Date.now(), SESSION_TTL_MS)
+  setCookie(c, SESSION_COOKIE, await signSessionId(c.env.SESSION_SECRET, sessionId), {
     httpOnly: true,
     secure: new URL(c.req.url).protocol === 'https:',
     sameSite: 'Strict',
@@ -148,7 +163,10 @@ app.post('/api/admin/login', async (c) => {
   return c.json({ ok: true })
 })
 
-app.post('/api/admin/logout', (c) => {
+// Revokes this session server-side, so a copied cookie stops working too.
+app.post('/api/admin/logout', async (c) => {
+  const id = adminConfigured(c.env) ? await cookieSessionId(c) : null
+  if (id) await deleteSession(c.env.DB, id)
   deleteCookie(c, SESSION_COOKIE, { path: '/' })
   return c.json({ ok: true })
 })
@@ -170,6 +188,13 @@ const idParam = (c: Context<AppEnv>) => {
   return Number.isInteger(id) && id > 0 ? id : null
 }
 
+// "Sign out everywhere": revokes every admin session, this one included.
+app.post('/api/admin/logout-all', async (c) => {
+  await deleteAllSessions(c.env.DB)
+  deleteCookie(c, SESSION_COOKIE, { path: '/' })
+  return c.json({ ok: true })
+})
+
 app.get('/api/admin/config', (c) =>
   c.json({
     defaultTimezone: defaultTz(c.env),
@@ -180,16 +205,20 @@ app.get('/api/admin/config', (c) =>
 
 app.get('/api/admin/checks', async (c) => {
   const now = Date.now()
+  const keys = await keysFor(c.env)
   const [rows, recent] = await Promise.all([listChecks(c.env.DB), recentPings(c.env.DB)])
-  return c.json({ now, checks: rows.map((r) => toAdminCheck(r, recent.get(r.id) ?? [], now)) })
+  const tokens = await Promise.all(rows.map((r) => revealToken(keys, r)))
+  // Rows still holding a plaintext token (from before migration 0002) are converted on first view.
+  if (rows.some((r) => !r.token_hash)) await migrateLegacyTokens(c.env.DB, keys)
+  return c.json({ now, checks: rows.map((r, i) => toAdminCheck(r, tokens[i], recent.get(r.id) ?? [], now)) })
 })
 
 app.post('/api/admin/checks', async (c) => {
   const parsed = validateCheck(await c.req.json().catch(() => null), defaultTz(c.env))
   if ('error' in parsed) return c.json({ error: parsed.error }, 400)
-  const id = await insertCheck(c.env.DB, parsed.value, Date.now())
+  const { id, token } = await insertCheck(c.env.DB, await keysFor(c.env), parsed.value, Date.now())
   const row = await getCheck(c.env.DB, id)
-  return c.json({ id, check: toAdminCheck(row!, [], Date.now()) }, 201)
+  return c.json({ id, check: toAdminCheck(row!, token, [], Date.now()) }, 201)
 })
 
 app.get('/api/admin/checks/:id', async (c) => {
@@ -197,7 +226,8 @@ app.get('/api/admin/checks/:id', async (c) => {
   const row = id ? await getCheck(c.env.DB, id) : null
   if (!row) return c.json({ error: 'Not found' }, 404)
   const recent = await recentPings(c.env.DB)
-  return c.json({ now: Date.now(), check: toAdminCheck(row, recent.get(row.id) ?? [], Date.now()) })
+  const token = await revealToken(await keysFor(c.env), row)
+  return c.json({ now: Date.now(), check: toAdminCheck(row, token, recent.get(row.id) ?? [], Date.now()) })
 })
 
 app.put('/api/admin/checks/:id', async (c) => {
@@ -224,7 +254,7 @@ app.post('/api/admin/checks/:id/pause', async (c) => {
 app.post('/api/admin/checks/:id/rotate-token', async (c) => {
   const id = idParam(c)
   if (!id || !(await getCheck(c.env.DB, id))) return c.json({ error: 'Not found' }, 404)
-  return c.json({ token: await rotateToken(c.env.DB, id, Date.now()) })
+  return c.json({ token: await rotateToken(c.env.DB, await keysFor(c.env), id, Date.now()) })
 })
 
 app.delete('/api/admin/checks/:id', async (c) => {

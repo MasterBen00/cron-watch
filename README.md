@@ -23,6 +23,14 @@ and a recovery alert when the job checks in again.
   runs (on time / late / failed / missed), create / edit / pause / delete, copy-paste snippets
   (curl, crontab, GitHub Actions, Spring `@Scheduled` + `RestClient`, Node `fetch`), per-check
   history with duration, exit code and log body, ping-URL rotation.
+- **Ping tokens at rest**: the DB never holds a usable token. Each check stores
+  `token_hash` = HMAC-SHA256(token) (indexed, used to look pings up) and `token_enc` = AES-GCM
+  ciphertext (so the admin UI can still show the URL and snippets). Both keys are derived with HKDF
+  from `TOKEN_SECRET` (or `SESSION_SECRET` if unset) under separate labels. Checks created before
+  migration 0002 are converted lazily: by the cron sweep, the first admin list, or their next ping.
+- **Revocable sessions**: the admin cookie holds a signed id of a row in `sessions` (7 days).
+  "Sign out" deletes that row, so a copied cookie stops working; "Sign out everywhere" deletes all
+  of them. Expired rows are pruned hourly by the cron.
 - **Badge**: `GET /api/badge/:publicId.svg` (shields-style `cron | up`), keyed by a separate
   public id so it never reveals the ping token. `?label=` customises the left side.
 - **Retention**: last 500 pings per check and 30 days, pruned hourly by the cron.
@@ -70,6 +78,7 @@ curl http://localhost:5604/cdn-cgi/handler/scheduled
    ```bash
    npx wrangler secret put ADMIN_PASSWORD
    npx wrangler secret put SESSION_SECRET      # long random string, e.g. openssl rand -hex 32
+   npx wrangler secret put TOKEN_SECRET        # recommended, another random string (see below)
    # optional alert channels
    npx wrangler secret put TELEGRAM_BOT_TOKEN
    npx wrangler secret put TELEGRAM_CHAT_ID
@@ -78,6 +87,18 @@ curl http://localhost:5604/cdn-cgi/handler/scheduled
 4. Check `vars` in `wrangler.jsonc` (`PUBLIC_URL`, `DEFAULT_TIMEZONE`, `ALERT_COOLDOWN_MINUTES`) and
    make sure the two `ratelimits` `namespace_id`s are unique in your account.
 5. `npm run deploy`, then uncomment the `cron.baniamin.com` route (or add the domain in the dashboard).
+
+### Rotating secrets
+
+- `SESSION_SECRET` signs admin cookies. Changing it signs everyone out. If `TOKEN_SECRET` is **not**
+  set, it is also the ping-token key, so changing it breaks **every** ping URL (pings get 404 and
+  the UI says the URL can't be shown) until you rotate each check's ping URL. Set `TOKEN_SECRET` to
+  keep the two independent.
+- `TOKEN_SECRET` is the ping-token key. Set it **before** the first deploy that runs migration 0002
+  (or before creating checks), and treat it as permanent: changing it, or adding it later when
+  tokens were sealed under `SESSION_SECRET`, has the same effect as above.
+- Signing out everywhere (header button, or `POST /api/admin/logout-all`) is the way to kill
+  sessions without touching any secret.
 
 ## How lateness works
 

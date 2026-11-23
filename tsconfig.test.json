@@ -12,5 +12,5 @@
   },
   "include": ["test/**/*.ts", "worker/lib/**/*.ts", "shared/**/*.ts"],
   // Tests that import Worker modules (and so need the Workers types) are checked by tsconfig.test-worker.json.
-  "exclude": ["test/monitor.test.ts", "test/helpers/**"]
+  "exclude": ["test/monitor.test.ts", "test/security.test.ts", "test/helpers/**"]
 }

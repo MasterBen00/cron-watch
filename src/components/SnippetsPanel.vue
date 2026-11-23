@@ -19,7 +19,11 @@ const current = computed(() => snippets.value.find((s) => s.id === active.value)
   <div class="space-y-4">
     <div>
       <p class="eyebrow">Ping URL <span class="normal-case tracking-normal text-faint">· keep it secret</span></p>
-      <div class="mt-2 flex items-center gap-2">
+      <p v-if="!token" class="mt-2 text-sm text-danger" role="alert">
+        This ping URL can't be shown: it was stored under a different TOKEN_SECRET / SESSION_SECRET, so it no longer
+        works either. Rotate the ping URL to get a new one.
+      </p>
+      <div v-else class="mt-2 flex items-center gap-2">
         <code class="min-w-0 flex-1 rounded-2xl border border-line bg-surface-2 px-3 py-2.5 font-mono text-xs break-all">{{ pingUrl }}</code>
         <CopyButton :text="pingUrl" />
       </div>

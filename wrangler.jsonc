@@ -53,8 +53,8 @@
     "PUBLIC_URL": "https://cron.baniamin.com"
   },
 
-  // Secrets (never in this file): ADMIN_PASSWORD, SESSION_SECRET, and optionally
-  // TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, ALERT_WEBHOOK_URL.
+  // Secrets (never in this file): ADMIN_PASSWORD, SESSION_SECRET, and optionally TOKEN_SECRET
+  // (ping tokens at rest; falls back to SESSION_SECRET), TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, ALERT_WEBHOOK_URL.
   // Locally they come from .dev.vars (see .dev.vars.example).
 
   // Custom domain on baniamin.com (Cloudflare creates the DNS record on deploy).

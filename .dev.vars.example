@@ -1,6 +1,9 @@
 # Copy to .dev.vars for local development (never commit .dev.vars).
 ADMIN_PASSWORD=admin
 SESSION_SECRET=dev-only-session-secret-change-me
+# Optional but recommended: key material for ping tokens at rest (falls back to SESSION_SECRET).
+# Changing it later breaks every existing ping URL (see README).
+TOKEN_SECRET=dev-only-token-secret-change-me
 # Optional alert channels:
 # TELEGRAM_BOT_TOKEN=123456:ABC...
 # TELEGRAM_CHAT_ID=123456789

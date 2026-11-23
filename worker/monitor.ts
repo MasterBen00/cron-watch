@@ -2,9 +2,10 @@
 import { formatDuration } from '../shared/format'
 import { describeSchedule, humanSeconds } from '../shared/schedule'
 import type { CheckStatus } from '../shared/types'
-import { type CheckRow, prunePings, scheduleOf, stateOf } from './db'
+import { type CheckRow, migrateLegacyTokens, prunePings, pruneSessions, scheduleOf, stateOf } from './db'
 import { channelsFor, dispatch } from './lib/alerts'
 import { applyPing, decideAlert, evaluate, isRunning, type PingSignal } from './lib/lateness'
+import { tokenKeys, tokenSecret } from './lib/tokens'
 
 export interface PingMeta {
   signal: PingSignal
@@ -111,10 +112,12 @@ function missedReason(row: CheckRow, now: number): string {
 
 /**
  * Cron entry point. One SELECT, and writes only for checks whose status changed (or whose
- * down alert is still owed after a cooldown / failed send). Prunes history once an hour.
+ * down alert is still owed after a cooldown / failed send). Prunes history and expired sessions once
+ * an hour, and converts any ping tokens still stored in plain text (left from before migration 0002).
  */
 export async function sweep(env: Env, now: number): Promise<{ changed: number; alerted: number }> {
   const db = env.DB
+  if (tokenSecret(env)) await migrateLegacyTokens(db, await tokenKeys(tokenSecret(env)))
   const { results } = await db.prepare("SELECT * FROM checks WHERE paused = 0 AND (status != 'new' OR started_at IS NOT NULL)").all<CheckRow>()
   const statements: D1PreparedStatement[] = []
   let changed = 0
@@ -156,6 +159,6 @@ export async function sweep(env: Env, now: number): Promise<{ changed: number; a
   if (statements.length) await db.batch(statements)
 
   // Pruning is a write-heavy query; once an hour is plenty.
-  if (new Date(now).getUTCMinutes() === 0) await prunePings(db, now)
+  if (new Date(now).getUTCMinutes() === 0) await Promise.all([prunePings(db, now), pruneSessions(db, now)])
   return { changed, alerted }
 }

@@ -1,4 +1,6 @@
-// Stateless admin sessions: cookie value = "<expiresAtMs>.<base64url HMAC-SHA256(expiresAtMs)>".
+// Admin sessions: cookie value = "<sessionId>.<base64url HMAC-SHA256(sessionId)>". The id names a row in
+// the `sessions` table (see worker/db.ts), so a session can be revoked server-side; the signature means a
+// leaked DB alone can't be turned into a valid cookie.
 
 const enc = new TextEncoder()
 
@@ -28,14 +30,15 @@ export async function checkPassword(given: string, expected: string, secret: str
   return safeEqual(b64url(a), b64url(b))
 }
 
-export async function createSession(secret: string, now: number, ttlMs: number): Promise<string> {
-  const exp = String(now + ttlMs)
-  return `${exp}.${b64url(await hmac(secret, exp))}`
+/** Cookie value for a session id. */
+export async function signSessionId(secret: string, id: string): Promise<string> {
+  return `${id}.${b64url(await hmac(secret, `session:${id}`))}`
 }
 
-export async function verifySession(token: string | undefined, secret: string, now: number): Promise<boolean> {
-  if (!token) return false
-  const [exp, sig] = token.split('.')
-  if (!exp || !sig || !/^\d+$/.test(exp) || Number(exp) < now) return false
-  return safeEqual(sig, b64url(await hmac(secret, exp)))
+/** The session id from a cookie value if its signature is valid, else null. Still check the DB row. */
+export async function readSessionId(cookie: string | undefined, secret: string): Promise<string | null> {
+  if (!cookie) return null
+  const [id, sig, extra] = cookie.split('.')
+  if (!id || !sig || extra !== undefined || !/^[A-Za-z0-9_-]{16,64}$/.test(id)) return null
+  return safeEqual(sig, b64url(await hmac(secret, `session:${id}`))) ? id : null
 }

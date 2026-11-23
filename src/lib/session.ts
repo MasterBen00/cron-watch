@@ -17,3 +17,10 @@ export async function logout() {
   await api.logout().catch(() => {})
   phase.value = 'login'
 }
+
+/** Revokes every admin session (other browsers and copied cookies too). */
+export async function logoutEverywhere() {
+  if (!confirm('Sign out on every device, including this one?')) return
+  await api.logoutAll().catch(() => {})
+  phase.value = 'login'
+}

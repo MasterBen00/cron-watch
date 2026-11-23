@@ -3,7 +3,7 @@ import { onMounted, ref } from 'vue'
 import LogoMark from './components/LogoMark.vue'
 import ThemeToggle from './components/ThemeToggle.vue'
 import { api } from './lib/api'
-import { logout, phase, refreshSession } from './lib/session'
+import { logout, logoutEverywhere, phase, refreshSession } from './lib/session'
 
 const password = ref('')
 const loginError = ref<string | null>(null)
@@ -37,6 +37,7 @@ async function login() {
         </span>
       </RouterLink>
       <div class="flex shrink-0 items-center gap-2">
+        <button v-if="phase === 'ready'" class="btn btn-ghost btn-sm hidden sm:inline-flex" @click="logoutEverywhere">Sign out everywhere</button>
         <button v-if="phase === 'ready'" class="btn btn-ghost btn-sm" @click="logout">Sign out</button>
         <ThemeToggle />
       </div>

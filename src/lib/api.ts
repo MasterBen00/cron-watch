@@ -33,6 +33,7 @@ export const api = {
   session: () => request<{ configured: boolean; authenticated: boolean }>('/api/admin/session'),
   login: (password: string) => post<{ ok: true }>('/api/admin/login', { password }),
   logout: () => post<{ ok: true }>('/api/admin/logout'),
+  logoutAll: () => post<{ ok: true }>('/api/admin/logout-all'),
   config: () => request<AdminConfig>('/api/admin/config'),
   checks: () => request<{ now: number; checks: AdminCheck[] }>('/api/admin/checks'),
   check: (id: number) => request<{ now: number; check: AdminCheck }>(`/api/admin/checks/${id}`),
