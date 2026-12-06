@@ -16,6 +16,7 @@ export interface CheckInput {
   schedule: Schedule
   graceSeconds: number
   webhookUrl: string | null
+  slowdownSeconds?: number | null
 }
 
 export interface StripPoint {
@@ -53,4 +54,7 @@ export interface PingEntry {
   method: string | null
   sourceIp: string | null
   userAgent: string | null
+  runId: string | null
 }
+
+export type TimedRun = Pick<PingEntry, 'id' | 'runId' | 'ts' | 'kind'> & { durationMs: number }

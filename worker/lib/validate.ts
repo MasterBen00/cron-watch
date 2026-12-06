@@ -48,7 +48,11 @@ export function validateCheck(input: unknown, defaultTimezone = 'Asia/Dhaka'): R
     if (webhookUrl.length > 500) return { error: 'Webhook URL is too long' }
   }
 
-  return { value: { name, description, schedule, graceSeconds, webhookUrl } }
+  const slowdownSeconds = b.slowdownSeconds == null ? null : Number(b.slowdownSeconds)
+  if (slowdownSeconds != null && (!Number.isInteger(slowdownSeconds) || slowdownSeconds < 1 || slowdownSeconds > MAX_GRACE_S)) {
+    return { error: 'Slowdown threshold must be between 1 second and 7 days' }
+  }
+  return { value: { name, description, schedule, graceSeconds, webhookUrl, ...('slowdownSeconds' in b ? { slowdownSeconds } : {}) } }
 }
 
 /**

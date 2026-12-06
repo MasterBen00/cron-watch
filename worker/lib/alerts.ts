@@ -14,7 +14,7 @@ function isSafeWebhookUrl(url: string): boolean {
 
 /** One state change worth telling a human about. */
 export interface AlertEvent {
-  kind: 'down' | 'recovery' | 'test'
+  kind: 'down' | 'recovery' | 'slow' | 'test'
   checkName: string
   /** Why it's down ("No ping for 20m (expected every 15 minutes)", "Exit code 2", …). */
   reason: string | null
@@ -41,13 +41,14 @@ export interface AlertEnv {
   ALERT_WEBHOOK_URL?: string
 }
 
-const COLOR = { down: 0xfb7185, recovery: 0xa3e635, test: 0x7c6cff }
+const COLOR = { down: 0xfb7185, recovery: 0xa3e635, slow: 0xf59e0b, test: 0x7c6cff }
 
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 export function alertTitle(e: AlertEvent): string {
   if (e.kind === 'test') return `🧪 Test alert from ${e.checkName}`
   if (e.kind === 'recovery') return `✅ ${e.checkName} is back up`
+  if (e.kind === 'slow') return `⏱ ${e.checkName} ran slowly`
   return `🔴 ${e.checkName} is DOWN`
 }
 
@@ -55,7 +56,7 @@ export function detailLines(e: AlertEvent): string[] {
   if (e.kind === 'test') return ['Alerts are configured correctly.']
   const lines: string[] = []
   if (e.kind === 'recovery' && e.durationMs != null) lines.push(`Down for ${formatDuration(e.durationMs)}`)
-  if (e.kind === 'down' && e.reason) lines.push(e.reason)
+  if ((e.kind === 'down' || e.kind === 'slow') && e.reason) lines.push(e.reason)
   if (e.scheduleText) lines.push(`Schedule: ${e.scheduleText}`)
   if (e.kind === 'down') {
     lines.push(e.lastPingAt ? `Last ping: ${new Date(e.lastPingAt).toISOString().replace('.000Z', 'Z')}` : 'Never pinged')

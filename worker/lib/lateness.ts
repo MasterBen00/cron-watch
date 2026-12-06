@@ -11,10 +11,18 @@ export interface CheckState {
   lastPingKind: 'success' | 'fail' | null
   /** Set by /start and cleared by the following success/fail. */
   startedAt: number | null
+  /** Oldest unfinished run using an explicit ID. */
+  correlatedStartedAt?: number | null
   nextDueAt: number | null
 }
 
-export const isRunning = (c: CheckState) => c.startedAt != null && (c.lastPingAt == null || c.startedAt >= c.lastPingAt)
+export const isRunning = (c: CheckState) => c.startedAt != null
+
+export function oldestStart(c: CheckState): number | null {
+  const legacy = isRunning(c) ? c.startedAt : null
+  const tagged = c.correlatedStartedAt ?? null
+  return legacy == null ? tagged : tagged == null ? legacy : Math.min(legacy, tagged)
+}
 
 /**
  * Status of a check at `now`:
@@ -28,11 +36,12 @@ export const isRunning = (c: CheckState) => c.startedAt != null && (c.lastPingAt
 export function evaluate(c: CheckState, now: number): CheckStatus {
   if (c.paused) return 'paused'
   const graceMs = c.graceSeconds * 1000
-  if (isRunning(c)) {
+  const startedAt = oldestStart(c)
+  if (startedAt != null) {
     // A started run gets `grace` to finish. Until then the check keeps the status it had
     // when the run started (a /start alone never turns a down check up, or vice versa).
-    if (now > c.startedAt! + graceMs) return 'down'
-    return evaluate({ ...c, startedAt: null }, c.startedAt!)
+    if (now > startedAt + graceMs) return 'down'
+    return evaluate({ ...c, startedAt: null, correlatedStartedAt: null }, Math.max(startedAt, c.lastPingAt ?? 0))
   }
   if (c.lastPingAt == null) return 'new'
   if (c.lastPingKind === 'fail') return 'down'
@@ -46,7 +55,8 @@ export function evaluate(c: CheckState, now: number): CheckStatus {
 export function downAt(c: CheckState): number | null {
   if (c.paused) return null
   const graceMs = c.graceSeconds * 1000
-  if (isRunning(c)) return c.startedAt! + graceMs
+  const startedAt = oldestStart(c)
+  if (startedAt != null) return startedAt + graceMs
   if (c.lastPingAt == null || c.nextDueAt == null) return null
   return c.nextDueAt + graceMs
 }
@@ -63,15 +73,15 @@ export interface PingOutcome {
 
 /** Applies one ping to a check's state. Exit code 0 = success, anything else = fail. */
 export function applyPing(c: CheckState, signal: PingSignal, now: number): PingOutcome {
-  if (signal === 'start') return { state: { ...c, startedAt: now }, late: false, durationMs: null }
-  const durationMs = isRunning(c) ? now - c.startedAt! : null
+  if (signal === 'start') return { state: { ...c, startedAt: Math.max(c.startedAt ?? now, now) }, late: false, durationMs: null }
+  const durationMs = c.startedAt != null && c.startedAt <= now ? now - c.startedAt : null
   const late = signal === 'success' && c.nextDueAt != null && now > c.nextDueAt
   return {
     state: {
       ...c,
       lastPingAt: now,
       lastPingKind: signal,
-      startedAt: null,
+      startedAt: durationMs == null ? c.startedAt : null,
       nextDueAt: nextExpected(c.schedule, now),
     },
     late,

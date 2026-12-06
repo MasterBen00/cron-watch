@@ -2,13 +2,14 @@
 import { formatDuration } from '../shared/format'
 import { describeSchedule, humanSeconds } from '../shared/schedule'
 import type { CheckStatus } from '../shared/types'
-import { type CheckRow, migrateLegacyTokens, prunePings, pruneSessions, scheduleOf, stateOf } from './db'
+import { type CheckRow, getCheck, migrateLegacyTokens, prunePings, pruneSessions, scheduleOf, stateOf } from './db'
 import { channelsFor, dispatch } from './lib/alerts'
-import { applyPing, decideAlert, evaluate, isRunning, type PingSignal } from './lib/lateness'
+import { applyPing, decideAlert, evaluate, oldestStart, type PingSignal } from './lib/lateness'
 import { tokenKeys, tokenSecret } from './lib/tokens'
 
 export interface PingMeta {
   signal: PingSignal
+  runId?: string | null
   exitCode: number | null
   body: string | null
   method: string
@@ -40,9 +41,9 @@ async function maybeAlert(
   const state = action === 'down' ? 'down' : 'up'
   const claim = await env.DB.prepare(
     `UPDATE checks SET last_alert_at = ?, last_alert_state = ?
-     WHERE id = ? AND last_alert_at IS ? AND last_alert_state IS ? AND last_ping_at IS ? AND started_at IS ? AND paused = 0`,
+     WHERE id = ? AND last_alert_at IS ? AND last_alert_state IS ? AND ping_revision = ? AND paused = 0`,
   )
-    .bind(now, state, row.id, row.last_alert_at, row.last_alert_state, row.last_ping_at, row.started_at)
+    .bind(now, state, row.id, row.last_alert_at, row.last_alert_state, row.ping_revision)
     .run()
   if (claim.meta.changes !== 1) return false // someone else alerted, or the check changed under us
   const results = await dispatch(channels, {
@@ -64,47 +65,113 @@ async function maybeAlert(
 }
 
 /** Records one ping: history row, new check state, and any down/recovery alert. */
-export async function recordPing(env: Env, row: CheckRow, p: PingMeta, now: number): Promise<void> {
+export async function recordPing(env: Env, initial: CheckRow, p: PingMeta, now: number, defer?: (work: Promise<void>) => void): Promise<void> {
+  let row: CheckRow | null = initial
+  for (let attempt = 0; row && attempt < 8; attempt++) {
+    if (await writePing(env, row, p, now, defer)) return
+    row = await getCheck(env.DB, row.id)
+  }
+  if (row) throw new Error('Another ping is updating this check. Retry the request.')
+}
+
+async function writePing(env: Env, row: CheckRow, p: PingMeta, now: number, defer?: (work: Promise<void>) => void): Promise<boolean> {
   const db = env.DB
   const before = stateOf(row)
   const out = applyPing(before, p.signal, now)
-  const next = evaluate(out.state, now)
-
-  if (!row.paused && p.signal !== 'start') {
-    const reason =
-      p.signal === 'fail' ? (p.exitCode != null ? `Job exited with code ${p.exitCode}` : 'Job reported a failure') : null
-    await maybeAlert(env, row, next, now, { reason, log: p.signal === 'fail' ? p.body : null })
+  const current = 'SELECT 1 FROM checks WHERE id = ? AND ping_revision = ?'
+  const gate = [row.id, row.ping_revision]
+  const statements: D1PreparedStatement[] = []
+  if (p.runId) {
+    const run = await db.prepare('SELECT started_at, expected_at, finished_at FROM runs WHERE check_id = ? AND run_id = ?')
+      .bind(row.id, p.runId).first<{ started_at: number | null; expected_at: number | null; finished_at: number | null }>()
+    if (run && (p.signal === 'start' || run.finished_at != null)) return true
+    // A tagged ping only matches its own run. The legacy slot stays independent.
+    out.state.startedAt = before.startedAt
+    if (p.signal === 'start') {
+      out.state.correlatedStartedAt = Math.min(before.correlatedStartedAt ?? now, now)
+      statements.push(db.prepare(`INSERT INTO runs (check_id, run_id, started_at, expected_at)
+        SELECT ?, ?, ?, ? WHERE EXISTS (${current})`).bind(row.id, p.runId, now, before.nextDueAt, ...gate))
+    } else {
+      const others = await db.prepare('SELECT MIN(started_at) AS oldest FROM runs WHERE check_id = ? AND run_id != ? AND finished_at IS NULL')
+        .bind(row.id, p.runId).first<{ oldest: number | null }>()
+      out.state.correlatedStartedAt = others?.oldest ?? null
+      out.durationMs = run?.started_at != null && run.started_at <= now ? now - run.started_at : null
+      const due = run ? run.expected_at : before.nextDueAt
+      out.late = p.signal === 'success' && due != null && now > due
+      statements.push(db.prepare(`INSERT INTO runs (check_id, run_id, finished_at)
+        SELECT ?, ?, ? WHERE EXISTS (${current})
+        ON CONFLICT (check_id, run_id) DO UPDATE SET finished_at = excluded.finished_at`).bind(row.id, p.runId, now, ...gate))
+    }
   }
-
-  const statements: D1PreparedStatement[] = [
+  // A delayed request still updates its history, but must not move the check back in time.
+  const staleTerminal = p.signal !== 'start' && before.lastPingAt != null && now < before.lastPingAt
+  if (staleTerminal) {
+    out.state.lastPingAt = before.lastPingAt
+    out.state.lastPingKind = before.lastPingKind
+    out.state.nextDueAt = before.nextDueAt
+  }
+  const evaluatedAt = Math.max(now, before.startedAt ?? now, before.correlatedStartedAt ?? now, before.lastPingAt ?? now)
+  const next = evaluate(out.state, evaluatedAt)
+  statements.push(
     db
       .prepare(
-        `INSERT INTO pings (check_id, ts, kind, late, exit_code, duration_ms, body, method, source_ip, user_agent)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO pings (check_id, ts, kind, late, exit_code, duration_ms, body, method, source_ip, user_agent, run_id)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (${current})`,
       )
-      .bind(row.id, now, p.signal, out.late ? 1 : 0, p.exitCode, out.durationMs, p.body, p.method, p.ip, p.userAgent),
+      .bind(row.id, now, p.signal, out.late ? 1 : 0, p.exitCode, out.durationMs, p.body, p.method, p.ip, p.userAgent, p.runId ?? null, ...gate),
     db
       .prepare(
-        `UPDATE checks SET status = ?, last_ping_at = ?, last_ping_kind = ?, started_at = ?,
+        `UPDATE checks SET status = ?, last_ping_at = ?, last_ping_kind = ?, started_at = ?, correlated_started_at = ?,
            last_duration_ms = COALESCE(?, last_duration_ms), next_due_at = ?,
-           last_change_at = CASE WHEN status != ? THEN ? ELSE last_change_at END
-         WHERE id = ?`,
+           last_change_at = CASE WHEN status != ? THEN ? ELSE last_change_at END, ping_revision = ping_revision + 1
+         WHERE id = ? AND ping_revision = ?`,
       )
       .bind(
         next, out.state.lastPingAt, out.state.lastPingKind, out.state.startedAt,
-        out.durationMs, out.state.nextDueAt,
-        next, now,
-        row.id,
+        out.state.correlatedStartedAt ?? null,
+        staleTerminal ? null : out.durationMs, out.state.nextDueAt,
+        next, evaluatedAt, ...gate,
       ),
-  ]
-  await db.batch(statements)
+  )
+  const writes = await db.batch(statements)
+  if (writes.at(-1)?.meta.changes !== 1) return false
+  if (!row.paused && p.signal !== 'start' && !staleTerminal) {
+    const reason = next !== 'down' ? null : oldestStart(out.state) != null && out.state.lastPingKind !== 'fail'
+      ? 'An earlier run has not finished'
+      : p.signal === 'fail' ? (p.exitCode != null ? `Job exited with code ${p.exitCode}` : 'Job reported a failure') : null
+    const persisted = { ...row, last_ping_at: out.state.lastPingAt, ping_revision: row.ping_revision + 1 }
+    const notify = async () => {
+      await maybeAlert(env, persisted, next, now, { reason, log: p.signal === 'fail' ? p.body : null })
+      if (p.signal === 'success' && out.durationMs != null) await maybeSlowAlert(env, persisted, out.durationMs, now)
+    }
+    if (defer) defer(notify())
+    else await notify()
+  }
+  return true
+}
+
+async function maybeSlowAlert(env: Env, row: CheckRow, durationMs: number, now: number) {
+  const limit = row.slowdown_seconds
+  if (limit == null || durationMs <= limit * 1000) return
+  const channels = channelsFor(env, row.webhook_url)
+  if (!channels.length) return
+  const claim = await env.DB.prepare(`UPDATE checks SET last_slow_alert_at = ? WHERE id = ? AND paused = 0
+    AND slowdown_seconds = ? AND (last_slow_alert_at IS NULL OR last_slow_alert_at <= ?)`)
+    .bind(now, row.id, limit, now - cooldownMs(env)).run()
+  if (claim.meta.changes !== 1) return
+  const results = await dispatch(channels, { kind: 'slow', checkName: row.name, at: now, lastPingAt: row.last_ping_at,
+    reason: `Run took ${formatDuration(durationMs)} (limit ${humanSeconds(limit)})`, link: checkLink(env, row.id) })
+  if (results.every((result) => result.error)) {
+    await env.DB.prepare('UPDATE checks SET last_slow_alert_at = ? WHERE id = ? AND last_slow_alert_at = ?').bind(row.last_slow_alert_at, row.id, now).run()
+  }
 }
 
 /** Why a check is down, for the alert and the "missed" history row. */
 function missedReason(row: CheckRow, now: number): string {
   const s = stateOf(row)
-  if (isRunning(s)) {
-    return `Run started ${formatDuration(now - row.started_at!)} ago and has not finished (grace ${humanSeconds(row.grace_seconds)})`
+  const startedAt = oldestStart(s)
+  if (startedAt != null) {
+    return `Run started ${formatDuration(now - startedAt)} ago and has not finished (grace ${humanSeconds(row.grace_seconds)})`
   }
   const overdue = row.next_due_at ? formatDuration(now - row.next_due_at) : '?'
   return `No ping for ${overdue} past its expected time (grace ${humanSeconds(row.grace_seconds)})`
@@ -118,7 +185,7 @@ function missedReason(row: CheckRow, now: number): string {
 export async function sweep(env: Env, now: number): Promise<{ changed: number; alerted: number }> {
   const db = env.DB
   if (tokenSecret(env)) await migrateLegacyTokens(db, await tokenKeys(tokenSecret(env)))
-  const { results } = await db.prepare("SELECT * FROM checks WHERE paused = 0 AND (status != 'new' OR started_at IS NOT NULL)").all<CheckRow>()
+  const { results } = await db.prepare("SELECT * FROM checks WHERE paused = 0 AND (status != 'new' OR started_at IS NOT NULL OR correlated_started_at IS NOT NULL)").all<CheckRow>()
   const statements: D1PreparedStatement[] = []
   let changed = 0
   let alerted = 0
@@ -126,13 +193,13 @@ export async function sweep(env: Env, now: number): Promise<{ changed: number; a
   await Promise.all(
     results.map(async (row) => {
       const next = evaluate(stateOf(row), now)
-      const owesAlert = next === 'down' && row.last_alert_state !== 'down'
+      const owesAlert = (next === 'down' && row.last_alert_state !== 'down') || (next === 'up' && row.last_alert_state === 'down')
       if (next === row.status && !owesAlert) return
 
       // Every write below only applies if the check is still exactly as this sweep read it: a ping
       // (or another sweep) that landed meanwhile must not be overwritten with a stale status.
-      const unchanged = 'id = ? AND status = ? AND last_ping_at IS ? AND started_at IS ? AND paused = 0'
-      const unchangedArgs = [row.id, row.status, row.last_ping_at, row.started_at]
+      const unchanged = 'id = ? AND status = ? AND ping_revision = ? AND paused = 0'
+      const unchangedArgs = [row.id, row.status, row.ping_revision]
 
       let reason: string | null = null
       if (next === 'down' && row.status !== 'down') {
@@ -140,8 +207,10 @@ export async function sweep(env: Env, now: number): Promise<{ changed: number; a
         reason = missedReason(row, now)
         statements.push(
           db
-            .prepare(`INSERT INTO pings (check_id, ts, kind, body) SELECT ?, ?, 'missed', ? WHERE EXISTS (SELECT 1 FROM checks WHERE ${unchanged})`)
-            .bind(row.id, now, reason, ...unchangedArgs),
+            .prepare(`INSERT INTO pings (check_id, ts, kind, body, run_id) SELECT ?, ?, 'missed', ?,
+                (SELECT run_id FROM runs WHERE check_id = ? AND started_at = ? AND finished_at IS NULL ORDER BY run_id LIMIT 1)
+              WHERE EXISTS (SELECT 1 FROM checks WHERE ${unchanged})`)
+            .bind(row.id, now, reason, row.id, oldestStart(stateOf(row)), ...unchangedArgs),
         )
       } else if (next === 'down') {
         reason = row.last_ping_kind === 'fail' ? 'Job reported a failure' : missedReason(row, now)

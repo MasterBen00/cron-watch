@@ -18,6 +18,10 @@ export interface CheckRow {
   timezone: string
   grace_seconds: number
   webhook_url: string | null
+  slowdown_seconds: number | null
+  last_slow_alert_at: number | null
+  ping_revision: number
+  correlated_started_at: number | null
   paused: number
   status: CheckStatus
   last_ping_at: number | null
@@ -44,6 +48,7 @@ export interface PingRow {
   method: string | null
   source_ip: string | null
   user_agent: string | null
+  run_id: string | null
 }
 
 /** Strip of recent events shown per check on the dashboard. */
@@ -64,6 +69,7 @@ export const stateOf = (r: CheckRow): CheckState => ({
   lastPingAt: r.last_ping_at,
   lastPingKind: r.last_ping_kind,
   startedAt: r.started_at,
+  correlatedStartedAt: r.correlated_started_at,
   nextDueAt: r.next_due_at,
 })
 
@@ -80,13 +86,14 @@ export const toAdminCheck = (r: CheckRow, token: string, recent: PingRow[], now:
   schedule: scheduleOf(r),
   graceSeconds: r.grace_seconds,
   webhookUrl: r.webhook_url,
+  slowdownSeconds: r.slowdown_seconds,
   paused: !!r.paused,
   // Computed live, so "late" shows up between cron ticks too.
   status: evaluate(stateOf(r), now),
   scheduleText: describeSchedule(scheduleOf(r)),
   lastPingAt: r.last_ping_at,
   lastPingKind: r.last_ping_kind,
-  startedAt: r.started_at,
+  startedAt: r.started_at == null ? r.correlated_started_at : r.correlated_started_at == null ? r.started_at : Math.min(r.started_at, r.correlated_started_at),
   lastDurationMs: r.last_duration_ms,
   nextDueAt: r.next_due_at,
   lastChangeAt: r.last_change_at,
@@ -108,6 +115,7 @@ export const toPingEntry = (p: PingRow): PingEntry => ({
   method: p.method,
   sourceIp: p.source_ip,
   userAgent: p.user_agent,
+  runId: p.run_id,
 })
 
 /** Random URL-safe id with `bytes` bytes of entropy. */
@@ -197,10 +205,10 @@ export async function insertCheck(db: D1Database, keys: TokenKeys, c: CheckInput
   const row = await db
     .prepare(
       `INSERT INTO checks (token, token_hash, token_enc, public_id, name, description, schedule_kind, period_seconds, cron_expr, timezone,
-         grace_seconds, webhook_url, status, last_change_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?) RETURNING id`,
+         grace_seconds, webhook_url, slowdown_seconds, status, last_change_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?) RETURNING id`,
     )
-    .bind(t.placeholder, t.hash, t.enc, newPublicId(), c.name, c.description, kind, period, cron, tz, c.graceSeconds, c.webhookUrl, now, now, now)
+    .bind(t.placeholder, t.hash, t.enc, newPublicId(), c.name, c.description, kind, period, cron, tz, c.graceSeconds, c.webhookUrl, c.slowdownSeconds ?? null, now, now, now)
     .first<{ id: number }>()
   return { id: row!.id, token }
 }
@@ -211,24 +219,25 @@ export async function updateCheck(db: D1Database, id: number, c: CheckInput, nex
   await db
     .prepare(
       `UPDATE checks SET name = ?, description = ?, schedule_kind = ?, period_seconds = ?, cron_expr = ?, timezone = ?,
-         grace_seconds = ?, webhook_url = ?, next_due_at = ?, updated_at = ?
+         grace_seconds = ?, webhook_url = ?, slowdown_seconds = CASE WHEN ? THEN ? ELSE slowdown_seconds END,
+         next_due_at = ?, updated_at = ?, ping_revision = ping_revision + 1
        WHERE id = ?`,
     )
-    .bind(c.name, c.description, kind, period, cron, tz, c.graceSeconds, c.webhookUrl, nextDueAt, now, id)
+    .bind(c.name, c.description, kind, period, cron, tz, c.graceSeconds, c.webhookUrl, c.slowdownSeconds === undefined ? 0 : 1, c.slowdownSeconds ?? null, nextDueAt, now, id)
     .run()
 }
 
 /** Pausing silences the check; resuming starts over as "new" so it can't go down before its next ping. */
 export async function setPaused(db: D1Database, id: number, paused: boolean, now: number): Promise<void> {
-  await db
-    .prepare(
+  const state = db.prepare(
       paused
-        ? `UPDATE checks SET paused = 1, status = 'paused', last_change_at = ?, updated_at = ? WHERE id = ?`
+        ? `UPDATE checks SET paused = 1, status = 'paused', last_change_at = ?, updated_at = ?, ping_revision = ping_revision + 1 WHERE id = ?`
         : `UPDATE checks SET paused = 0, status = 'new', last_ping_at = NULL, last_ping_kind = NULL, started_at = NULL,
-             next_due_at = NULL, last_alert_state = NULL, last_change_at = ?, updated_at = ? WHERE id = ?`,
+             correlated_started_at = NULL, next_due_at = NULL, last_alert_state = NULL, last_change_at = ?, updated_at = ?, ping_revision = ping_revision + 1 WHERE id = ?`,
     )
     .bind(now, now, id)
-    .run()
+  if (paused) await state.run()
+  else await db.batch([db.prepare('DELETE FROM runs WHERE check_id = ? AND finished_at IS NULL').bind(id), state])
 }
 
 export async function rotateToken(db: D1Database, keys: TokenKeys, id: number, now: number): Promise<string> {
@@ -243,13 +252,21 @@ export async function rotateToken(db: D1Database, keys: TokenKeys, id: number, n
 
 export async function deleteCheck(db: D1Database, id: number): Promise<void> {
   // D1 enforces foreign keys, but delete children explicitly so it never depends on that.
-  await db.batch([db.prepare('DELETE FROM pings WHERE check_id = ?').bind(id), db.prepare('DELETE FROM checks WHERE id = ?').bind(id)])
+  await db.batch([
+    db.prepare('DELETE FROM pings WHERE check_id = ?').bind(id),
+    db.prepare('DELETE FROM runs WHERE check_id = ?').bind(id),
+    db.prepare('DELETE FROM checks WHERE id = ?').bind(id),
+  ])
 }
 
 /** Retention: drop pings older than 30 days, and anything beyond the newest 500 per check. */
 export async function prunePings(db: D1Database, now: number): Promise<void> {
+  const cutoff = now - PING_RETENTION_MS
   await db.batch([
-    db.prepare('DELETE FROM pings WHERE ts < ?').bind(now - PING_RETENTION_MS),
+    db.prepare('DELETE FROM runs WHERE finished_at < ? OR (finished_at IS NULL AND started_at < ?)').bind(cutoff, cutoff),
+    db.prepare(`UPDATE checks SET correlated_started_at = (SELECT min(started_at) FROM runs WHERE check_id = checks.id AND finished_at IS NULL),
+      ping_revision = ping_revision + 1 WHERE correlated_started_at < ?`).bind(cutoff),
+    db.prepare('DELETE FROM pings WHERE ts < ?').bind(cutoff),
     db
       .prepare(
         `DELETE FROM pings WHERE id IN (

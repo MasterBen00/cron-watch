@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import type { AdminCheck, PingEntry } from '../../shared/types'
+import type { AdminCheck, PingEntry, TimedRun } from '../../shared/types'
 import { humanSeconds } from '../../shared/schedule'
 import PingStrip from '../components/PingStrip.vue'
 import SnippetsPanel from '../components/SnippetsPanel.vue'
@@ -15,6 +15,8 @@ const router = useRouter()
 
 const check = ref<AdminCheck | null>(null)
 const pings = ref<PingEntry[]>([])
+const durations = ref<TimedRun[]>([])
+const maxDuration = computed(() => Math.max(1, ...durations.value.map((p) => p.durationMs)))
 const hasMore = ref(false)
 const loadingMore = ref(false)
 const error = ref<string | null>(null)
@@ -40,6 +42,7 @@ async function load() {
   }
   if (p) {
     pings.value = p.pings
+    durations.value = (p.timedRuns ?? []).slice().reverse()
     hasMore.value = p.hasMore
   }
   now.value = Date.now()
@@ -131,6 +134,19 @@ onUnmounted(() => clearInterval(refresh))
         </div>
       </section>
 
+      <section v-if="durations.length" class="card px-5 py-5 sm:px-7">
+        <h2 class="font-display text-xl font-semibold tracking-tight">Run duration</h2>
+        <p class="mt-1 text-sm text-muted">Last {{ durations.length }} timed runs, oldest to newest. Tallest bar: {{ formatDurationMs(maxDuration) }}.</p>
+        <div class="mt-4 flex h-24 items-end gap-1" aria-label="Run duration history" role="group">
+          <div v-for="p in durations" :key="p.id" class="min-w-0 flex-1 rounded-t" :class="p.kind === 'fail' ? 'bg-danger' : 'bg-signal'"
+            :style="{ height: `${Math.max(3, p.durationMs / maxDuration * 100)}%` }"
+            :title="`${formatDateTime(p.ts)} · ${p.runId ?? 'Unlabelled run'} · ${formatDurationMs(p.durationMs)} · ${KIND_LABEL[p.kind]}`">
+            <span class="sr-only">{{ formatDateTime(p.ts) }} · {{ formatDurationMs(p.durationMs) }} · {{ KIND_LABEL[p.kind] }}</span>
+          </div>
+        </div>
+        <p v-if="check.slowdownSeconds" class="mt-2 text-xs text-faint">Slowdown alert threshold: {{ humanSeconds(check.slowdownSeconds) }}</p>
+      </section>
+
       <section class="card overflow-hidden">
         <div class="flex items-center justify-between gap-3 px-5 pt-5 sm:px-7">
           <h2 class="font-display text-xl font-semibold tracking-tight">History</h2>
@@ -144,6 +160,7 @@ onUnmounted(() => clearInterval(refresh))
               <span v-if="p.late" class="text-warn">late</span>
               <span v-if="p.exitCode != null" :class="p.exitCode === 0 ? 'text-ok' : 'text-danger'">exit {{ p.exitCode }}</span>
               <span v-if="p.durationMs != null" class="text-fg">took {{ formatDurationMs(p.durationMs) }}</span>
+              <span v-if="p.runId" class="break-all text-muted">run {{ p.runId }}</span>
               <span v-if="p.method" class="text-faint">{{ p.method }}</span>
               <span v-if="p.sourceIp" class="truncate text-faint">{{ p.sourceIp }}</span>
             </div>

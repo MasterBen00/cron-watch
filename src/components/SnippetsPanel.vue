@@ -31,6 +31,7 @@ const current = computed(() => snippets.value.find((s) => s.id === active.value)
         GET or POST · append <span class="text-muted">/start</span>, <span class="text-muted">/fail</span> or
         <span class="text-muted">/&lt;exit code&gt;</span> · POST body (first 10 KB) is saved as the run's log
       </p>
+      <p class="mt-2 text-xs text-muted">For overlapping jobs, give each execution a unique ID and append the same <code>?run=your-id</code> to its start and result URLs.</p>
     </div>
 
     <div>

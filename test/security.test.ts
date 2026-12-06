@@ -35,6 +35,19 @@ function harness(db = fakeD1(), extra: Record<string, string> = {}) {
 const newCheck = { name: 'backup', description: null, schedule: { kind: 'period', periodSeconds: 3600 }, graceSeconds: 300, webhookUrl: null }
 const post = (body: unknown, cookie?: string) => ({ method: 'POST', body: JSON.stringify(body), cookie })
 
+it('accepts run IDs over HTTP and returns their timed run history to the operator', async () => {
+  const h = harness()
+  const cookie = await h.login()
+  const { id, check } = await h.json<{ id: number; check: { token: string } }>('/api/admin/checks', post(newCheck, cookie))
+  const base = `/ping/${check.token}`
+  expect((await h.call(`${base}/start?run=bad%20id`)).status).toBe(400)
+  expect((await h.call(`${base}/start?run=job-01`)).status).toBe(200)
+  expect((await h.call(`${base}/0?run=job-01`)).status).toBe(200)
+  const history = await h.json<{ timedRuns: unknown[]; pings: unknown[] }>(`/api/admin/checks/${id}/pings`, { cookie })
+  expect(history.pings).toHaveLength(2)
+  expect(history.timedRuns).toEqual([expect.objectContaining({ runId: 'job-01', kind: 'success', durationMs: expect.any(Number) })])
+})
+
 describe('ping tokens at rest', () => {
   it('stores only a hash + ciphertext for new and rotated checks; pings look up by hash', async () => {
     const h = harness()

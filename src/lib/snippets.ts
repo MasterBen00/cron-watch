@@ -55,7 +55,7 @@ export function buildSnippets(pingUrl: string, schedule: Schedule): Snippet[] {
       id: 'crontab',
       label: 'crontab',
       lang: 'crontab',
-      code: [
+      code: cron === null ? '# Use an interval scheduler for this period, then add the curl ping to your job.' : [
         `# m h dom mon dow  command${schedule.kind === 'cron' ? `   (server clock must be ${schedule.timezone}, or set CRON_TZ)` : ''}`,
         ...(schedule.kind === 'cron' ? [`CRON_TZ=${schedule.timezone}`] : []),
         `${cron} /path/to/job.sh; ${curl} ${pingUrl}/$?`,

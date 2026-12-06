@@ -90,6 +90,8 @@ async function handlePing(c: Context<AppEnv>) {
   const token = c.req.param('token') ?? ''
   const parsed = parseSignal(c.req.param('signal'))
   if (!parsed) return plain('invalid signal: use /start, /fail or an exit code 0-255', 400)
+  const runId = c.req.query('run') ?? null
+  if (runId != null && !/^[A-Za-z0-9_-]{1,64}$/.test(runId)) return plain('invalid run ID: use 1–64 letters, digits, hyphens or underscores', 400)
   if (!TOKEN_RE.test(token)) return plain('not found', 404)
   if (!tokenSecret(c.env)) return plain('not configured', 503)
   if (c.env.PING_LIMITER) {
@@ -101,21 +103,27 @@ async function handlePing(c: Context<AppEnv>) {
 
   const now = Date.now()
   const body = c.req.method === 'POST' ? await readCapped(c.req.raw, MAX_BODY_BYTES) : null
-  // Respond right away; the history row, state update and any alert finish in the background.
-  c.executionCtx.waitUntil(
-    recordPing(
+  // Acknowledging after the write lets a client safely send the matching terminal ping next.
+  // Network alert delivery stays outside the response path.
+  try {
+    await recordPing(
       c.env,
       row,
       {
         ...parsed,
+        runId,
         body,
         method: c.req.method,
         ip: c.req.header('cf-connecting-ip') ?? null,
         userAgent: c.req.header('user-agent')?.slice(0, 200) ?? null,
       },
       now,
-    ).catch((e) => console.error('[ping] failed to record', e)),
-  )
+      (work) => c.executionCtx.waitUntil(work.catch((e) => console.error('[ping] alert failed', e))),
+    )
+  } catch (e) {
+    console.error('[ping] failed to record', e)
+    return plain('could not record ping; retry', 503)
+  }
   return plain('OK')
 }
 
@@ -273,7 +281,9 @@ app.get('/api/admin/checks/:id/pings', async (c) => {
   const { results } = await c.env.DB.prepare('SELECT * FROM pings WHERE check_id = ? AND id < ? ORDER BY id DESC LIMIT ?')
     .bind(id, before, limit + 1)
     .all<PingRow>()
-  return c.json({ pings: results.slice(0, limit).map(toPingEntry), hasMore: results.length > limit })
+  const runs = !c.req.query('before') ? await c.env.DB.prepare(`SELECT id, run_id AS runId, ts, kind, duration_ms AS durationMs FROM pings
+    WHERE check_id = ? AND duration_ms IS NOT NULL ORDER BY ts DESC, id DESC LIMIT 30`).bind(id).all<import('../shared/types').TimedRun>() : null
+  return c.json({ pings: results.slice(0, limit).map(toPingEntry), hasMore: results.length > limit, timedRuns: runs?.results })
 })
 
 app.post('/api/admin/test-alert', async (c) => {

@@ -1,4 +1,4 @@
-import type { AdminCheck, CheckInput, PingEntry } from '../../shared/types'
+import type { AdminCheck, CheckInput, PingEntry, TimedRun } from '../../shared/types'
 
 export class ApiError extends Error {
   constructor(
@@ -45,6 +45,6 @@ export const api = {
   deleteCheck: (id: number) =>
     request<{ ok: true }>(`/api/admin/checks/${id}`, { method: 'DELETE', headers: { 'content-type': 'application/json' } }),
   pings: (id: number, before?: number) =>
-    request<{ pings: PingEntry[]; hasMore: boolean }>(`/api/admin/checks/${id}/pings${before ? `?before=${before}` : ''}`),
+    request<{ pings: PingEntry[]; hasMore: boolean; timedRuns?: TimedRun[] }>(`/api/admin/checks/${id}/pings${before ? `?before=${before}` : ''}`),
   testAlert: () => post<{ results: { channel: string; error?: string }[] }>('/api/admin/test-alert'),
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { crontabFor, describeSchedule, nextExpected, scheduleError, upcoming } from '../shared/schedule'
+import { buildSnippets } from '../src/lib/snippets'
 import { validateCheck } from '../worker/lib/validate'
 
 const MIN = 60_000
@@ -16,6 +17,15 @@ describe('period schedules', () => {
     expect(crontabFor({ kind: 'period', periodSeconds: 900 })).toBe('*/15 * * * *')
     expect(crontabFor({ kind: 'period', periodSeconds: 6 * 3600 })).toBe('0 */6 * * *')
     expect(crontabFor({ kind: 'period', periodSeconds: 86_400 })).toBe('0 0 * * *')
+  })
+  it('shows setup guidance instead of a cron expression that changes the interval', () => {
+    for (const periodSeconds of [61, 90, 7 * 60, 90 * 60]) {
+      const schedule = { kind: 'period' as const, periodSeconds }
+      expect(crontabFor(schedule)).toBeNull()
+      const snippet = buildSnippets('https://cron.example.test/ping/test', schedule).find(({ id }) => id === 'crontab')
+      expect(snippet?.code).toContain('Use an interval scheduler')
+      expect(snippet?.code).not.toContain('/path/to/job.sh')
+    }
   })
   it('rejects periods out of range', () => {
     expect(scheduleError({ kind: 'period', periodSeconds: 30 })).toMatch(/between/)

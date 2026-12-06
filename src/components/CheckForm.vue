@@ -34,6 +34,7 @@ const form = reactive({
   graceN: grace.n,
   graceUnit: grace.unit,
   webhookUrl: init?.webhookUrl ?? '',
+  slowdownSeconds: init?.slowdownSeconds?.toString() ?? '',
 })
 
 const timezones: string[] = 'supportedValuesOf' in Intl ? Intl.supportedValuesOf('timeZone') : []
@@ -57,6 +58,7 @@ function submit() {
     schedule: schedule.value,
     graceSeconds: Math.round(Number(form.graceN) * form.graceUnit),
     webhookUrl: form.webhookUrl.trim() || null,
+    slowdownSeconds: form.slowdownSeconds === '' ? null : Number(form.slowdownSeconds),
   })
 }
 </script>
@@ -141,6 +143,11 @@ function submit() {
         <span class="eyebrow">Extra webhook (optional)</span>
         <input v-model="form.webhookUrl" class="field mt-2 font-mono text-sm" type="url" maxlength="500" placeholder="https://…" />
         <span class="mt-1.5 block text-xs text-faint">Alerts for this check also go here (Discord-compatible JSON).</span>
+      </label>
+      <label class="block">
+        <span class="eyebrow">Slowdown threshold (seconds)</span>
+        <input v-model="form.slowdownSeconds" class="field mt-2" type="number" min="1" max="604800" step="1" placeholder="Off" />
+        <span class="mt-1.5 block text-xs text-faint">Alert when a successful, timed run exceeds this duration.</span>
       </label>
     </div>
 

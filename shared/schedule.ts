@@ -103,14 +103,15 @@ export function describeSchedule(s: Schedule): string {
   }
 }
 
-/** Best-effort crontab line for a schedule (periods map onto the nearest simple pattern). */
-export function crontabFor(s: Schedule): string {
+/** A crontab expression when the schedule has a matching wall-clock cadence. */
+export function crontabFor(s: Schedule): string | null {
   if (s.kind === 'cron') return s.cronExpr.trim()
-  const m = Math.round(s.periodSeconds / 60)
+  const m = s.periodSeconds / 60
+  if (!Number.isInteger(m) || m < 1) return null
   if (m < 60 && 60 % m === 0) return m === 1 ? '* * * * *' : `*/${m} * * * *`
   const h = m / 60
   if (Number.isInteger(h) && h < 24 && 24 % h === 0) return h === 1 ? '0 * * * *' : `0 */${h} * * *`
   if (m === 1440) return '0 0 * * *'
   if (m === 10_080) return '0 0 * * 0'
-  return '0 0 * * *'
+  return null
 }
