@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import LogoMark from './components/LogoMark.vue'
 import ThemeToggle from './components/ThemeToggle.vue'
 import { api } from './lib/api'
@@ -9,7 +10,11 @@ const password = ref('')
 const loginError = ref<string | null>(null)
 const busy = ref(false)
 
-onMounted(refreshSession)
+const route = useRoute()
+const demo = computed(() => route.name === 'demo')
+watch(demo, (showDemo) => {
+  if (!showDemo && phase.value === 'loading') void refreshSession()
+}, { immediate: true })
 
 async function login() {
   busy.value = true
@@ -37,14 +42,15 @@ async function login() {
         </span>
       </RouterLink>
       <div class="flex shrink-0 items-center gap-2">
-        <button v-if="phase === 'ready'" class="btn btn-ghost btn-sm hidden sm:inline-flex" @click="logoutEverywhere">Sign out everywhere</button>
-        <button v-if="phase === 'ready'" class="btn btn-ghost btn-sm" @click="logout">Sign out</button>
+        <button v-if="!demo && phase === 'ready'" class="btn btn-ghost btn-sm hidden sm:inline-flex" @click="logoutEverywhere">Sign out everywhere</button>
+        <button v-if="!demo && phase === 'ready'" class="btn btn-ghost btn-sm" @click="logout">Sign out</button>
         <ThemeToggle />
       </div>
     </header>
 
     <main class="flex-1 pb-16">
-      <section v-if="phase === 'login'" class="card card-glow rise mx-auto mt-6 max-w-md px-6 py-8 sm:px-7">
+      <RouterView v-if="demo" />
+      <section v-else-if="phase === 'login'" class="card card-glow rise mx-auto mt-6 max-w-md px-6 py-8 sm:px-7">
         <p class="eyebrow">Admin</p>
         <h1 class="mt-2 font-display text-3xl font-semibold tracking-tight">Sign in</h1>
         <p class="mt-2 text-sm text-muted">Every scheduled job checks in here. If one goes quiet, you hear about it.</p>
@@ -56,6 +62,7 @@ async function login() {
           <p v-if="loginError" class="text-sm text-danger" role="alert">{{ loginError }}</p>
           <button class="btn btn-primary w-full" :disabled="busy || !password">{{ busy ? 'Signing in…' : 'Sign in' }}</button>
         </form>
+        <RouterLink class="btn btn-ghost mt-3 w-full" to="/demo">Try a missed check-in</RouterLink>
       </section>
 
       <section v-else-if="phase === 'unconfigured'" class="card mx-auto mt-6 max-w-lg px-6 py-8 sm:px-7">
@@ -65,6 +72,7 @@ async function login() {
           Set the <code class="font-mono text-fg">ADMIN_PASSWORD</code> and <code class="font-mono text-fg">SESSION_SECRET</code> Worker
           secrets to enable Cron Watch.
         </p>
+        <RouterLink class="btn btn-ghost mt-3" to="/demo">Try a missed check-in</RouterLink>
       </section>
 
       <RouterView v-else-if="phase === 'ready'" />

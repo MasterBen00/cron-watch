@@ -7,6 +7,7 @@ import DashboardPage from './pages/DashboardPage.vue'
 const router = createRouter({
   history: createWebHistory(),
   routes: [
+    { path: '/demo', name: 'demo', component: () => import('./pages/DemoPage.vue') },
     { path: '/', name: 'checks', component: DashboardPage },
     {
       path: '/checks/:id(\\d+)',
@@ -23,4 +24,5 @@ router.afterEach((to) => {
   if (to.name !== 'check') document.title = 'Cron Watch'
 })
 
-createApp(App).use(router).mount('#app')
+const app = createApp(App).use(router)
+void router.isReady().then(() => app.mount('#app'))
