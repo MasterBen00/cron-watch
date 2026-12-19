@@ -18,6 +18,8 @@ const message = ref<{ type: 'ok' | 'error'; text: string } | null>(null)
 const editing = ref<AdminCheck | 'new' | null>(null)
 const saving = ref(false)
 const openSnippets = ref<number | null>(null)
+const search = ref('')
+const statusFilter = ref<CheckStatus | 'all' | 'attention'>('all')
 
 function flash(type: 'ok' | 'error', text: string) {
   message.value = { type, text }
@@ -58,6 +60,22 @@ onUnmounted(() => {
 
 const ORDER: CheckStatus[] = ['down', 'late', 'up', 'new', 'paused']
 const counts = computed(() => ORDER.map((s) => ({ status: s, n: checks.value.filter((c) => c.status === s).length })).filter((x) => x.n))
+const visibleChecks = computed(() => {
+  const query = search.value.trim().toLocaleLowerCase()
+  return checks.value.filter((check) => {
+    const filter = statusFilter.value
+    const matchesStatus = filter === 'all' || filter === check.status ||
+      (filter === 'attention' && (check.status === 'down' || check.status === 'late'))
+    const matchesSearch = !query ||
+      [check.name, check.description].some(value => value?.toLocaleLowerCase().includes(query))
+    return matchesStatus && matchesSearch
+  })
+})
+
+function clearFilters() {
+  search.value = ''
+  statusFilter.value = 'all'
+}
 
 const toInput = (c: AdminCheck): CheckInput => ({
   name: c.name,
@@ -161,8 +179,28 @@ function startEdit(c: AdminCheck | 'new') {
     </section>
 
     <section v-if="loaded" class="card overflow-hidden">
+      <div v-if="checks.length || search || statusFilter !== 'all'" class="space-y-3 border-b border-line p-4 sm:px-7">
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label class="text-sm">
+            Search checks
+            <input v-model="search" type="search" class="field mt-1" placeholder="Name or description" />
+          </label>
+          <label class="text-sm">
+            Status
+            <select v-model="statusFilter" class="field mt-1">
+              <option value="all">All statuses</option>
+              <option value="attention">Needs attention (down or late)</option>
+              <option v-for="status in ORDER" :key="status" :value="status">{{ STATUS_LABEL[status] }}</option>
+            </select>
+          </label>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p role="status" class="text-sm text-muted">Showing {{ visibleChecks.length }} of {{ checks.length }} checks</p>
+          <button v-if="search || statusFilter !== 'all'" type="button" class="btn btn-ghost btn-sm" @click="clearFilters">Clear filters</button>
+        </div>
+      </div>
       <ul class="divide-y divide-line">
-        <li v-for="c in checks" :key="c.id" class="px-4 py-5 sm:px-7">
+        <li v-for="c in visibleChecks" :key="c.id" class="px-4 py-5 sm:px-7">
           <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
             <div class="min-w-0 flex-1">
               <RouterLink :to="`/checks/${c.id}`" class="block truncate font-display text-lg font-semibold tracking-tight hover:underline">
@@ -223,6 +261,9 @@ function startEdit(c: AdminCheck | 'new') {
           <p class="font-display text-xl font-semibold">No checks yet</p>
           <p class="mt-2 text-sm text-muted">Create one, then have your job hit its ping URL every time it runs.</p>
           <button class="btn btn-primary btn-sm mt-5" @click="startEdit('new')">+ New check</button>
+        </li>
+        <li v-else-if="!visibleChecks.length" class="px-7 py-12 text-center text-muted">
+          No checks match your filters.
         </li>
       </ul>
     </section>
