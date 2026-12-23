@@ -83,6 +83,7 @@ const toInput = (c: AdminCheck): CheckInput => ({
   schedule: c.schedule,
   graceSeconds: c.graceSeconds,
   webhookUrl: c.webhookUrl,
+  slowMultiplier: c.slowMultiplier,
 })
 
 async function save(value: CheckInput) {

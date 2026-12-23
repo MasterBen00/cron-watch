@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["test/monitor.test.ts", "test/security.test.ts", "test/helpers/**/*.ts", "worker/**/*.ts", "shared/**/*.ts"]
+  "include": ["test/monitor.test.ts", "test/security.test.ts", "test/slow.test.ts", "test/helpers/**/*.ts", "worker/**/*.ts", "shared/**/*.ts"]
 }

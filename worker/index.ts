@@ -246,6 +246,8 @@ app.put('/api/admin/checks/:id', async (c) => {
   if ('error' in parsed) return c.json({ error: parsed.error }, 400)
   const now = Date.now()
   const nextDue = row.last_ping_at != null ? nextExpected(parsed.value.schedule, row.last_ping_at) : null
+  // Unchanged: leave the column out, so edits work before migration 0004 too.
+  if (parsed.value.slowMultiplier === (row.slow_multiplier ?? null)) delete parsed.value.slowMultiplier
   await updateCheck(c.env.DB, id, parsed.value, nextDue, now)
   return c.json({ ok: true })
 })

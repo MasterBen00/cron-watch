@@ -20,6 +20,8 @@ export interface CheckRow {
   webhook_url: string | null
   slowdown_seconds: number | null
   last_slow_alert_at: number | null
+  /** Missing until migration 0004 is applied. */
+  slow_multiplier?: number | null
   ping_revision: number
   correlated_started_at: number | null
   paused: number
@@ -87,6 +89,7 @@ export const toAdminCheck = (r: CheckRow, token: string, recent: PingRow[], now:
   graceSeconds: r.grace_seconds,
   webhookUrl: r.webhook_url,
   slowdownSeconds: r.slowdown_seconds,
+  slowMultiplier: r.slow_multiplier ?? null,
   paused: !!r.paused,
   // Computed live, so "late" shows up between cron ticks too.
   status: evaluate(stateOf(r), now),
@@ -202,13 +205,15 @@ export async function insertCheck(db: D1Database, keys: TokenKeys, c: CheckInput
   const [kind, period, cron, tz] = scheduleCols(c.schedule)
   const token = newToken()
   const t = await sealToken(keys, token)
+  // Named only when it's used, so checks can still be saved before migration 0004 is applied.
+  const slow = c.slowMultiplier == null ? [] : [c.slowMultiplier]
   const row = await db
     .prepare(
       `INSERT INTO checks (token, token_hash, token_enc, public_id, name, description, schedule_kind, period_seconds, cron_expr, timezone,
-         grace_seconds, webhook_url, slowdown_seconds, status, last_change_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?) RETURNING id`,
+         grace_seconds, webhook_url, slowdown_seconds, status, last_change_at, created_at, updated_at${slow.length ? ', slow_multiplier' : ''})
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?${slow.length ? ', ?' : ''}) RETURNING id`,
     )
-    .bind(t.placeholder, t.hash, t.enc, newPublicId(), c.name, c.description, kind, period, cron, tz, c.graceSeconds, c.webhookUrl, c.slowdownSeconds ?? null, now, now, now)
+    .bind(t.placeholder, t.hash, t.enc, newPublicId(), c.name, c.description, kind, period, cron, tz, c.graceSeconds, c.webhookUrl, c.slowdownSeconds ?? null, now, now, now, ...slow)
     .first<{ id: number }>()
   return { id: row!.id, token }
 }
@@ -216,14 +221,15 @@ export async function insertCheck(db: D1Database, keys: TokenKeys, c: CheckInput
 /** Saves edits; the next expected ping is recomputed from the last ping under the new schedule. */
 export async function updateCheck(db: D1Database, id: number, c: CheckInput, nextDueAt: number | null, now: number): Promise<void> {
   const [kind, period, cron, tz] = scheduleCols(c.schedule)
+  const slow = c.slowMultiplier === undefined ? [] : [c.slowMultiplier]
   await db
     .prepare(
       `UPDATE checks SET name = ?, description = ?, schedule_kind = ?, period_seconds = ?, cron_expr = ?, timezone = ?,
-         grace_seconds = ?, webhook_url = ?, slowdown_seconds = CASE WHEN ? THEN ? ELSE slowdown_seconds END,
+         grace_seconds = ?, webhook_url = ?, slowdown_seconds = CASE WHEN ? THEN ? ELSE slowdown_seconds END,${slow.length ? ' slow_multiplier = ?,' : ''}
          next_due_at = ?, updated_at = ?, ping_revision = ping_revision + 1
        WHERE id = ?`,
     )
-    .bind(c.name, c.description, kind, period, cron, tz, c.graceSeconds, c.webhookUrl, c.slowdownSeconds === undefined ? 0 : 1, c.slowdownSeconds ?? null, nextDueAt, now, id)
+    .bind(c.name, c.description, kind, period, cron, tz, c.graceSeconds, c.webhookUrl, c.slowdownSeconds === undefined ? 0 : 1, c.slowdownSeconds ?? null, ...slow, nextDueAt, now, id)
     .run()
 }
 
@@ -257,6 +263,19 @@ export async function deleteCheck(db: D1Database, id: number): Promise<void> {
     db.prepare('DELETE FROM runs WHERE check_id = ?').bind(id),
     db.prepare('DELETE FROM checks WHERE id = ?').bind(id),
   ])
+}
+
+/** Durations of the latest timed, successful runs that finished before `before`. Reads a bounded slice of idx_pings_check_id. */
+export async function recentDurations(db: D1Database, checkId: number, before: number, runs: number, scan: number): Promise<number[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT duration_ms FROM (
+         SELECT id, ts, kind, duration_ms FROM pings WHERE check_id = ? ORDER BY id DESC LIMIT ?
+       ) WHERE kind = 'success' AND duration_ms IS NOT NULL AND ts < ? ORDER BY id DESC LIMIT ?`,
+    )
+    .bind(checkId, scan, before, runs)
+    .all<{ duration_ms: number }>()
+  return results.map((r) => r.duration_ms)
 }
 
 /** Retention: drop pings older than 30 days, and anything beyond the newest 500 per check. */

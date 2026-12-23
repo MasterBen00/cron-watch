@@ -19,6 +19,10 @@ and a recovery alert when the job checks in again.
 - **Cron sweep** every minute flips overdue checks to `down`, records a "missed" event and alerts.
 - **Alerts**: Telegram + generic (Discord-compatible) webhook from secrets, plus an optional
   per-check webhook. One alert per outage, a cooldown against flapping, and a recovery message.
+- **Slow runs** (off by default, set per check in the form): a fixed limit in seconds, and/or
+  "slower than usual", a multiple (1.5–20) of the median of the last 20 timed successful runs. The
+  second needs 5 earlier timed runs and at least 30 seconds of extra time. Slow alerts use the same
+  channels and cooldown, never change the check's status, and are sent at most once per run.
 - **Admin UI** behind a password: status pills, last ping / next expected, a strip of the last 40
   runs (on time / late / failed / missed), create / edit / pause / delete, copy-paste snippets
   (curl, crontab, GitHub Actions, Spring `@Scheduled` + `RestClient`, Node `fetch`), per-check
@@ -33,6 +37,8 @@ and a recovery alert when the job checks in again.
   of them. Expired rows are pruned hourly by the cron.
 - **Badge**: `GET /api/badge/:publicId.svg` (shields-style `cron | up`), keyed by a separate
   public id so it never reveals the ping token. `?label=` customises the left side.
+- **Migration 0004** adds the "slower than usual" setting. Until it's applied, pings and existing
+  checks keep working, but that setting can't be saved.
 - **Retention**: last 500 pings per check and 30 days, pruned hourly by the cron.
 
 ## Stack

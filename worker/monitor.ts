@@ -2,9 +2,10 @@
 import { formatDuration } from '../shared/format'
 import { describeSchedule, humanSeconds } from '../shared/schedule'
 import type { CheckStatus } from '../shared/types'
-import { type CheckRow, getCheck, migrateLegacyTokens, prunePings, pruneSessions, scheduleOf, stateOf } from './db'
+import { type CheckRow, getCheck, migrateLegacyTokens, prunePings, pruneSessions, recentDurations, scheduleOf, stateOf } from './db'
 import { channelsFor, dispatch } from './lib/alerts'
 import { applyPing, decideAlert, evaluate, oldestStart, type PingSignal } from './lib/lateness'
+import { BASELINE_RUNS, BASELINE_SCAN, MIN_EXTRA_MS, slowerThanUsual } from './lib/slow'
 import { tokenKeys, tokenSecret } from './lib/tokens'
 
 export interface PingMeta {
@@ -151,16 +152,26 @@ async function writePing(env: Env, row: CheckRow, p: PingMeta, now: number, defe
 }
 
 async function maybeSlowAlert(env: Env, row: CheckRow, durationMs: number, now: number) {
+  // One alert per run: the fixed limit wins, otherwise compare with the check's usual duration.
   const limit = row.slowdown_seconds
-  if (limit == null || durationMs <= limit * 1000) return
+  const multiplier = row.slow_multiplier
+  const overLimit = limit != null && durationMs > limit * 1000
+  if (!overLimit && (multiplier == null || durationMs < MIN_EXTRA_MS)) return
   const channels = channelsFor(env, row.webhook_url)
   if (!channels.length) return
+  let reason: string
+  if (overLimit) reason = `Run took ${formatDuration(durationMs)} (limit ${humanSeconds(limit)})`
+  else {
+    const usual = slowerThanUsual(durationMs, await recentDurations(env.DB, row.id, now, BASELINE_RUNS, BASELINE_SCAN), multiplier!)
+    if (usual == null) return
+    reason = `Run took ${formatDuration(durationMs)} (usually ${formatDuration(usual)})`
+  }
   const claim = await env.DB.prepare(`UPDATE checks SET last_slow_alert_at = ? WHERE id = ? AND paused = 0
-    AND slowdown_seconds = ? AND (last_slow_alert_at IS NULL OR last_slow_alert_at <= ?)`)
-    .bind(now, row.id, limit, now - cooldownMs(env)).run()
+    AND ${overLimit ? 'slowdown_seconds' : 'slow_multiplier'} = ? AND (last_slow_alert_at IS NULL OR last_slow_alert_at <= ?)`)
+    .bind(now, row.id, overLimit ? limit : multiplier, now - cooldownMs(env)).run()
   if (claim.meta.changes !== 1) return
   const results = await dispatch(channels, { kind: 'slow', checkName: row.name, at: now, lastPingAt: row.last_ping_at,
-    reason: `Run took ${formatDuration(durationMs)} (limit ${humanSeconds(limit)})`, link: checkLink(env, row.id) })
+    reason, link: checkLink(env, row.id) })
   if (results.every((result) => result.error)) {
     await env.DB.prepare('UPDATE checks SET last_slow_alert_at = ? WHERE id = ? AND last_slow_alert_at = ?').bind(row.last_slow_alert_at, row.id, now).run()
   }

@@ -145,6 +145,7 @@ onUnmounted(() => clearInterval(refresh))
           </div>
         </div>
         <p v-if="check.slowdownSeconds" class="mt-2 text-xs text-faint">Slowdown alert threshold: {{ humanSeconds(check.slowdownSeconds) }}</p>
+        <p v-if="check.slowMultiplier" class="mt-2 text-xs text-faint">Alerts when a run takes {{ check.slowMultiplier }}× its usual duration.</p>
       </section>
 
       <section class="card overflow-hidden">

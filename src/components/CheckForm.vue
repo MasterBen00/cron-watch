@@ -35,6 +35,7 @@ const form = reactive({
   graceUnit: grace.unit,
   webhookUrl: init?.webhookUrl ?? '',
   slowdownSeconds: init?.slowdownSeconds?.toString() ?? '',
+  slowMultiplier: init?.slowMultiplier?.toString() ?? '',
 })
 
 const timezones: string[] = 'supportedValuesOf' in Intl ? Intl.supportedValuesOf('timeZone') : []
@@ -59,6 +60,7 @@ function submit() {
     graceSeconds: Math.round(Number(form.graceN) * form.graceUnit),
     webhookUrl: form.webhookUrl.trim() || null,
     slowdownSeconds: form.slowdownSeconds === '' ? null : Number(form.slowdownSeconds),
+    slowMultiplier: form.slowMultiplier === '' ? null : Number(form.slowMultiplier),
   })
 }
 </script>
@@ -148,6 +150,11 @@ function submit() {
         <span class="eyebrow">Slowdown threshold (seconds)</span>
         <input v-model="form.slowdownSeconds" class="field mt-2" type="number" min="1" max="604800" step="1" placeholder="Off" />
         <span class="mt-1.5 block text-xs text-faint">Alert when a successful, timed run exceeds this duration.</span>
+      </label>
+      <label class="block">
+        <span class="eyebrow">Slower than usual (times)</span>
+        <input v-model="form.slowMultiplier" class="field mt-2" type="number" min="1.5" max="20" step="any" placeholder="Off" />
+        <span class="mt-1.5 block text-xs text-faint">For example, 3 alerts when a run takes 3 times its usual duration and at least 30 seconds longer. Needs 5 earlier timed runs.</span>
       </label>
     </div>
 

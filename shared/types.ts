@@ -17,6 +17,8 @@ export interface CheckInput {
   graceSeconds: number
   webhookUrl: string | null
   slowdownSeconds?: number | null
+  /** Alert when a run takes this many times its usual duration; null = off. */
+  slowMultiplier?: number | null
 }
 
 export interface StripPoint {

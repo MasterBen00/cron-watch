@@ -1,5 +1,6 @@
 import { MAX_GRACE_S, MIN_GRACE_S, isValidTimezone, scheduleError } from '../../shared/schedule'
 import type { CheckInput, Schedule } from '../../shared/types'
+import { MAX_MULTIPLIER, MIN_MULTIPLIER } from './slow'
 
 type Result = { value: CheckInput } | { error: string }
 
@@ -52,7 +53,17 @@ export function validateCheck(input: unknown, defaultTimezone = 'Asia/Dhaka'): R
   if (slowdownSeconds != null && (!Number.isInteger(slowdownSeconds) || slowdownSeconds < 1 || slowdownSeconds > MAX_GRACE_S)) {
     return { error: 'Slowdown threshold must be between 1 second and 7 days' }
   }
-  return { value: { name, description, schedule, graceSeconds, webhookUrl, ...('slowdownSeconds' in b ? { slowdownSeconds } : {}) } }
+  const slowMultiplier = b.slowMultiplier == null ? null : Number(b.slowMultiplier)
+  if (slowMultiplier != null && !(slowMultiplier >= MIN_MULTIPLIER && slowMultiplier <= MAX_MULTIPLIER)) {
+    return { error: `Slower-than-usual alert must be between ${MIN_MULTIPLIER} and ${MAX_MULTIPLIER} times` }
+  }
+  return {
+    value: {
+      name, description, schedule, graceSeconds, webhookUrl,
+      ...('slowdownSeconds' in b ? { slowdownSeconds } : {}),
+      ...('slowMultiplier' in b ? { slowMultiplier } : {}),
+    },
+  }
 }
 
 /**
