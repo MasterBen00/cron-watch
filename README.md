@@ -120,3 +120,7 @@ curl http://localhost:5604/cdn-cgi/handler/scheduled
 The cron runs every minute: each tick is one `SELECT` plus writes only on state changes, so alert
 latency stays around a minute at ~1,440 reads/day. (`status` uses 5 minutes because each of its
 ticks makes outbound HTTP probes and writes a row per monitor.)
+
+## Licence
+
+The code is open source under the [MIT licence](LICENSE).
